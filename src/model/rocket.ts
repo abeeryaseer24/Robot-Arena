@@ -1,0 +1,27 @@
+/** A booster coming home: one rigid body, one engine that swivels, and four small fins. */
+import type { V3 } from './dog';
+import { add, cross } from './dog';
+export const DRY = 25000, LONG = 42, MAXT = 845000, ISP = 282, CG = 15;
+export type Quat = [number, number, number, number];
+export const spin = (q: Quat, a: V3): V3 => { const u: V3 = [q[0], q[1], q[2]], c = cross(u, a), d = cross(u, c); return [a[0] + 2 * (q[3] * c[0] + d[0]), a[1] + 2 * (q[3] * c[1] + d[1]), a[2] + 2 * (q[3] * c[2] + d[2])]; };
+export class Rocket {
+  p: V3; v: V3; q: Quat = [0, 0, 0, 1]; w: V3 = [0, 0, 0]; fuel: number; thr = 0; tilt: [number, number] = [0, 0]; state: 'fly' | 'landed' | 'crashed' = 'fly'; why = ''; g = 0; lit = false;
+  constructor(p: V3, v: V3, fuel: number) { this.p = p; this.v = v; this.fuel = fuel; const l = Math.hypot(...v), up: V3 = [-v[0] / l, -v[1] / l, -v[2] / l], ax = cross([0, 1, 0], up), s = Math.hypot(...ax), a = Math.atan2(s, up[1]); if (s > 1e-6) this.q = [(ax[0] / s) * Math.sin(a / 2), (ax[1] / s) * Math.sin(a / 2), (ax[2] / s) * Math.sin(a / 2), Math.cos(a / 2)]; }
+  get mass() { return DRY + this.fuel; } get up() { return spin(this.q, [0, 1, 0]); }
+  back(a: V3) { return spin([-this.q[0], -this.q[1], -this.q[2], this.q[3]], a); }
+  /** Throttle 0 to 1 and the direction the nose should point. */
+  step(dt: number, throttle: number, nose: V3, wind: V3, deck: V3, dv: V3) {
+    if (this.state !== 'fly') { this.thr = 0; if (this.state === 'landed') { this.p = add(this.p, dv, dt); } return; } const m = this.mass, want = throttle > 0.02 && this.fuel > 0 ? Math.max(0.4, Math.min(1, throttle)) : 0; this.thr += (want - this.thr) * Math.min(1, dt * 5); const T = this.fuel > 0 ? this.thr * MAXT : 0; this.fuel = Math.max(0, this.fuel - (T / ISP / 9.81) * dt);
+    const e = cross(this.up, nose), eb = this.back(e), wb = this.back(this.w), I = m * (LONG * LONG) / 13, ax = 1.4 * eb[0] - 1.9 * wb[0], az = 1.4 * eb[2] - 1.9 * wb[2], air: V3 = add(wind, this.v, -1), sp = Math.hypot(...air), rho = 1.2 * Math.exp(-this.p[1] / 8000), qd = 0.5 * rho * sp * sp; let tx = I * ax, tz = I * az; const finMax = qd * 9 * 27 * 0.7, fx = Math.max(-finMax, Math.min(finMax, tx)), fz = Math.max(-finMax, Math.min(finMax, tz)); tx -= fx; tz -= fz; const lim = 0.14; let gx = 0, gz = 0; if (T > 1000) { gz = Math.max(-lim, Math.min(lim, -tx / (T * CG))); gx = Math.max(-lim, Math.min(lim, tz / (T * CG))); } this.tilt[0] += (gx - this.tilt[0]) * Math.min(1, dt * 12); this.tilt[1] += (gz - this.tilt[1]) * Math.min(1, dt * 12);
+    const tb: V3 = [T * this.tilt[0], T, T * this.tilt[1]], Tw = spin(this.q, tb), up = this.up, along = air[0] * up[0] + air[1] * up[1] + air[2] * up[2], side = add(air, up, -along), D = 0.5 * rho * sp, F: V3 = add(add(Tw, up, D * along * 10.5 * 0.9), side, D * LONG * 3.7 * 0.18), tq: V3 = [-CG * tb[2] + fx, 0, CG * tb[0] + fz]; /* The fat end is up, so side wind turns it a little. */ const lat = this.back(side); tq[0] += D * LONG * 3.7 * 0.18 * lat[2] * 1.2; tq[2] -= D * LONG * 3.7 * 0.18 * lat[0] * 1.2;
+    const acc: V3 = [F[0] / m, F[1] / m - 9.81, F[2] / m]; this.g = Math.hypot(...F) / m / 9.81; this.v = add(this.v, acc, dt); this.p = add(this.p, this.v, dt); const wd = spin(this.q, [tq[0] / I, -wb[1] * 0.5, tq[2] / I]); this.w = add(this.w, wd, dt); const [x, y, z, w] = this.q, [a, b, c] = this.w, h = dt / 2; this.q = [x + h * (a * w + b * z - c * y), y + h * (b * w + c * x - a * z), z + h * (c * w + a * y - b * x), w - h * (a * x + b * y + c * z)]; const n = Math.hypot(...this.q); this.q = this.q.map(k => k / n) as Quat;
+    const foot = this.p[1] - CG * this.up[1]; if (foot <= deck[1]) { const rv = add(this.v, dv, -1), hs = Math.hypot(rv[0], rv[2]), off = Math.hypot(this.p[0] - deck[0], this.p[2] - deck[2]); this.why = off > 27 ? 'Missed the deck' : -rv[1] > 6.5 ? 'Came down too fast' : hs > 3.2 ? 'Sliding sideways' : this.up[1] < 0.96 ? 'Leaning over' : ''; this.state = this.why ? 'crashed' : 'landed'; this.hitV = -rv[1]; this.hitOff = off; this.p[1] = deck[1] + CG * this.up[1]; this.v = [...dv]; this.w = [0, 0, 0]; }
+  }
+  hitV = 0; hitOff = 0;
+  /** The computer pilot: falls, steers by leaning into the air, then lights the engine as late as is safe. */
+  pilot(deck: V3, dv: V3): [number, V3] {
+    const d = add(deck, add(this.p, this.up, -CG), -1), h = Math.max(0.1, -d[1]), v = add(this.v, dv, -1), down = Math.max(0.1, -v[1]), m = this.mass, rho = 1.2 * Math.exp(-this.p[1] / 8000), amax = (MAXT * 0.86) / m - 9.81, stop = (down * down) / (2 * amax); if (!this.lit && h < stop * 1.04 + 16) this.lit = true;
+    let ay = 0; if (this.lit) { const aim = 1.2 + Math.sqrt(2 * amax * 0.92 * Math.max(0, h - 3)); ay = 9.81 + (h > 4 ? (down * down) / (2 * h + 4) : 0) + (down - aim) * 2.4; ay = Math.max(0.4 * MAXT / m, ay); }
+    /* Leaning turns the thrust one way, but the air pushes the leaning body the other way. */ const T = Math.max(1.2, this.lit ? (2 * h) / (down + 1.5) : (h - stop) / down + (2 * stop) / down), lift = (0.5 * rho * down * down * LONG * 3.7 * 0.18) / m, k = ay - lift, cap = h < 20 ? 0.07 : 0.22, lean = (a: number) => (Math.abs(k) < 2.5 ? 0 : a / k); let x = lean((6 * d[0]) / (T * T) - (4 * v[0]) / T), z = lean((6 * d[2]) / (T * T) - (4 * v[2]) / T); const r = Math.hypot(x, z); if (r > cap) { x *= cap / r; z *= cap / r; } const n = Math.hypot(x, 1, z); return [(ay * n * m) / MAXT, [x / n, 1 / n, z / n]];
+  }
+}

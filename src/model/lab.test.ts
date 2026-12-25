@@ -1,0 +1,14 @@
+import { appendFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { gains, step, type Cart } from './control';
+import { core } from './core';
+import { Dog, GAITS, type Gait } from './dog';
+import { Breeder, change, fresh, load } from './evolve';
+import { strokes } from './strokes';
+const rnd = (s: number) => () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296), log = (...a: unknown[]) => process.env.LOG && appendFileSync('t.log', a.join(' ') + '\n');
+it.each([1, 2, 3])('keeps %i sticks standing after a knock', n => { const c: Cart = { n, cart: 1, mass: Array(n).fill(0.15), len: Array(n).fill(0.8), drag: 0.1 }, K = gains(c, [4, ...Array(n).fill(30), 1, ...Array(n).fill(1)], 0.02); let s = Array(2 * n + 2).fill(0); s[n + 1] = n < 3 ? 0.35 : 0.1; let top = 0; for (let i = 0; i < 240 * 12; i++) { const u = Math.max(-80, Math.min(80, -s.reduce((a, v, j) => a + v * K[j], 0))); s = step(c, s, u, 1 / 240); top = Math.max(top, Math.abs(s[0])); } log('sticks', n, top.toFixed(2), s.map(v => v.toFixed(3)).join()); expect(Math.max(...s.map(Math.abs))).toBeLessThan(0.05); });
+describe('dog', () => { it.each(['stand', 'walk', 'trot', 'pace', 'bound'] as Gait[])('stays up at a %s', g => { const d = new Dog(() => 0); d.gait = g; const go = { stand: 0, walk: 0.6, trot: 1.4, pace: 1.2, bound: 1.4 }[g]; let low = 9; for (let i = 0; i < 500 * 10; i++) { d.go = Math.min(go, i / 1000); if (i === 3000) d.v[2] += 0.7; d.step(1 / 500); low = Math.min(low, d.p[1]); } log(g, 'v', Math.hypot(d.v[0], d.v[2]).toFixed(2), 'low', low.toFixed(2), 'fell', d.fell.toFixed(1), GAITS[g].time); expect(d.fell).toBe(0); if (go) expect(d.p[0] / 10).toBeGreaterThan(go * 0.6); });
+  it('trots over rough ground', () => { const d = new Dog((x, z) => 0.05 * Math.sin(x * 3) * Math.cos(z * 2.5 + x) + 0.03 * Math.sin(x * 7 + z * 5)); for (let i = 0; i < 6000; i++) { d.go = Math.min(1, i / 1000); d.turn = 0.3 * Math.sin(i / 900); d.step(1 / 500); } log('rough', d.fell, d.p.map(v => v.toFixed(2)).join()); expect(d.fell).toBe(0); }); });
+it('soft bodies rest on the ground and stay whole', () => { const r = rnd(5); for (let i = 0; i < 6; i++) { const g = fresh(r); load(1, g, 0); core.soft_step(1, 6000); const x = core.soft_x(1); log('soft', x.toFixed(2)); expect(Number.isFinite(x)).toBe(true); expect(Math.abs(x)).toBeLessThan(9); } expect(change(fresh(r), r).kind.length).toBe(72); });
+it('breeding makes them go farther', () => { const b = new Breeder(14, 0, rnd(3)); const t = performance.now(); while (b.age < 9) b.work(50); log('breed', b.history.map(v => v.toFixed(2)).join(' '), ((performance.now() - t) / b.tried).toFixed(0), 'ms each'); expect(b.history.at(-1)!).toBeGreaterThan(b.history[0] * 1.15); }, 30000);
+it('draws letters', () => { expect(strokes('IUT').length).toBe(6); });

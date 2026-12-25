@@ -4,6 +4,7 @@
 #![allow(static_mut_refs)] // one arena, one thread
 
 mod drone;
+mod soft;
 
 pub const DT: f64 = 1.0 / 4000.0;
 const G: f64 = 9.81;
