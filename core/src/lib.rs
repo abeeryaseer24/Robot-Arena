@@ -3,6 +3,8 @@
 //! distance sensors, and contact with walls and with each other. Metres, kilograms, seconds.
 #![allow(static_mut_refs)] // one arena, one thread
 
+mod drone;
+
 pub const DT: f64 = 1.0 / 4000.0;
 const G: f64 = 9.81;
 const SLIP: f64 = 0.02; // m/s of slip at which a tyre reaches about three quarters of its grip
@@ -13,14 +15,18 @@ struct Spec { mass: f64, front: f64, rear: f64, half_w: f64, half_track: f64, wh
 /// Position of the axle centre, heading, velocity in the body frame, turn rate and wheel speeds.
 #[repr(C)] #[derive(Default, Clone, Copy)]
 struct Bot { x: f64, y: f64, a: f64, vx: f64, vy: f64, w: f64, wl: f64, wr: f64, ul: f64, ur: f64, dl: f64, dr: f64, bump: f64, slip: f64 }
+/// A rolling ball. `on` is zero when the event has no ball.
+#[repr(C)] #[derive(Default, Clone, Copy)]
+struct Ball { x: f64, y: f64, vx: f64, vy: f64, r: f64, mass: f64, on: f64, touch: f64 }
 #[derive(Default)]
-struct World { spec: [Spec; 2], bot: [Bot; 2], count: usize, floor: Vec<u8>, fw: usize, fh: usize, cell: f64, walls: Vec<f64>, seed: u32 }
+struct World { spec: [Spec; 4], bot: [Bot; 4], ball: Ball, count: usize, floor: Vec<u8>, fw: usize, fh: usize, cell: f64, walls: Vec<f64>, seed: u32 }
 static mut WORLD: Option<World> = None;
 fn world() -> &'static mut World { unsafe { WORLD.get_or_insert_with(World::default) } }
 
 #[no_mangle] pub extern "C" fn spec(i: usize) -> *mut f64 { &mut world().spec[i] as *mut Spec as *mut f64 }
 #[no_mangle] pub extern "C" fn bot(i: usize) -> *mut f64 { &mut world().bot[i] as *mut Bot as *mut f64 }
-#[no_mangle] pub extern "C" fn reset(count: usize, seed: u32) { let w = world(); w.bot = Default::default(); w.count = count.min(2); w.seed = seed | 1; }
+#[no_mangle] pub extern "C" fn ball() -> *mut f64 { &mut world().ball as *mut Ball as *mut f64 }
+#[no_mangle] pub extern "C" fn reset(count: usize, seed: u32) { let w = world(); w.bot = Default::default(); w.ball = Default::default(); w.count = count.min(4); w.seed = seed | 1; }
 /// Allocates the floor picture: one byte per cell, 0 for white and 255 for black.
 #[no_mangle] pub extern "C" fn floor(w: usize, h: usize, cell: f64) -> *mut u8 { let q = world(); q.fw = w; q.fh = h; q.cell = cell; q.floor.clear(); q.floor.resize(w * h, 0); q.floor.as_mut_ptr() }
 /// Allocates wall boxes, four numbers each: x0, y0, x1, y1.
@@ -51,7 +57,7 @@ fn slab(ox: f64, oy: f64, dx: f64, dy: f64, x0: f64, y0: f64, x1: f64, y1: f64) 
 #[no_mangle] pub extern "C" fn range(i: usize, fwd: f64, left: f64, angle: f64, range: f64, spread: f64) -> f64 {
     let q = world(); let b = q.bot[i]; let (s, c) = b.a.sin_cos(); let (x, y) = (b.x + c * fwd - s * left, b.y + s * fwd + c * left); let (dy, dx) = (b.a + angle).sin_cos();
     let mut best = range; for w in q.walls.chunks_exact(4) { best = best.min(slab(x, y, dx, dy, w[0], w[1], w[2], w[3])); }
-    if q.count == 2 { let (o, p) = (q.bot[1 - i], q.spec[1 - i]); let (s, c) = o.a.sin_cos(); let (rx, ry) = (x - o.x, y - o.y);
+    for j in 0..q.count { if j == i { continue; } let (o, p) = (q.bot[j], q.spec[j]); let (s, c) = o.a.sin_cos(); let (rx, ry) = (x - o.x, y - o.y);
         best = best.min(slab(c * rx + s * ry, -s * rx + c * ry, c * dx + s * dy, -s * dx + c * dy, -p.rear, -p.half_w, p.front, p.half_w)); }
     if best >= range { range } else { (best * (1.0 + spread * noise(&mut q.seed))).clamp(0.0, range) }
 }
@@ -63,17 +69,32 @@ fn push(px: f64, py: f64, vx: f64, vy: f64, b: &[f64], k: f64, damp: f64) -> Opt
     let vn = vx * n.0 + vy * n.1; let f = (k * d[m] - damp * vn).max(0.0); let (tx, ty) = (-n.1, n.0); let vt = vx * tx + vy * ty; let r = -0.25 * f * (vt / 0.02).tanh();
     Some((f * n.0 + r * tx, f * n.1 + r * ty))
 }
+/// Rolls the ball, and passes its pushes on to the robots.
+fn roll(q: &mut World, f: &mut [[f64; 3]; 4]) {
+    let mut b = q.ball; let (mut fx, mut fy) = (0.0, 0.0);
+    let near = |x: f64, y: f64, x0: f64, y0: f64, x1: f64, y1: f64| -> Option<(f64, f64, f64)> { // direction out of a box, and overlap
+        let (cx, cy) = (x.clamp(x0, x1), y.clamp(y0, y1)); let (dx, dy) = (x - cx, y - cy); let d = (dx * dx + dy * dy).sqrt();
+        if d > 1e-9 { if d < b.r { Some((dx / d, dy / d, b.r - d)) } else { None } } else { let e = [x - x0, x1 - x, y - y0, y1 - y]; let m = (0..4).min_by(|&a, &c| e[a].total_cmp(&e[c])).unwrap(); let n = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)][m]; Some((n.0, n.1, (b.r + e[m]).min(0.012))) } };
+    for w in q.walls.chunks_exact(4) { if let Some((nx, ny, d)) = near(b.x, b.y, w[0], w[1], w[2], w[3]) { let vn = b.vx * nx + b.vy * ny; let p = (900.0 * d - 1.1 * vn * b.mass / 0.046).max(0.0); fx += p * nx; fy += p * ny; } }
+    for i in 0..q.count { let (o, p) = (q.bot[i], q.spec[i]); let (s, c) = o.a.sin_cos(); let (dx, dy) = (b.x - o.x, b.y - o.y);
+        if let Some((lx, ly, d)) = near(c * dx + s * dy, -s * dx + c * dy, -p.rear, -p.half_w, p.front, p.half_w) {
+            let (nx, ny) = (c * lx - s * ly, s * lx + c * ly); let (rx, ry) = (dx - nx * b.r, dy - ny * b.r); let (vx, vy) = (c * o.vx - s * o.vy - o.w * ry, s * o.vx + c * o.vy + o.w * rx); let (ux, uy) = (b.vx - vx, b.vy - vy); let vn = ux * nx + uy * ny; let n = (900.0 * d - 1.6 * vn * b.mass / 0.046).max(0.0); let vt = -ux * ny + uy * nx; let t = -0.2 * n * (vt / 0.05).tanh();
+            let (gx, gy) = (n * nx - t * ny, n * ny + t * nx); fx += gx; fy += gy; f[i][0] -= gx; f[i][1] -= gy; f[i][2] -= rx * gy - ry * gx; b.touch = i as f64 + 1.0; } }
+    let v = (b.vx * b.vx + b.vy * b.vy).sqrt(); let drag = b.mass * (0.18 + 0.25 * v); fx -= drag * (b.vx / 0.02).tanh() * if v > 0.02 { b.vx.abs() / v } else { 1.0 }; fy -= drag * (b.vy / 0.02).tanh() * if v > 0.02 { b.vy.abs() / v } else { 1.0 };
+    let m = b.mass * 1.4; // a rolling ball also has to spin up
+    b.vx += DT * fx / m; b.vy += DT * fy / m; b.x += DT * b.vx; b.y += DT * b.vy; q.ball = b;
+}
 #[no_mangle] pub extern "C" fn step(n: u32) {
     let q = world();
     for _ in 0..n {
-        let mut f = [[0.0f64; 3]; 2]; // outside force and turning moment on each robot, in world axes
+        let mut f = [[0.0f64; 3]; 4]; // outside force and turning moment on each robot, in world axes
         for i in 0..q.count {
             let (b, p) = (q.bot[i], q.spec[i]); let (s, c) = b.a.sin_cos();
             for (cx, cy) in [(p.front, p.half_w), (p.front, -p.half_w), (-p.rear, p.half_w), (-p.rear, -p.half_w), (p.front, 0.0)] {
                 let (rx, ry) = (c * cx - s * cy, s * cx + c * cy); let (px, py) = (b.x + rx, b.y + ry); let (vx, vy) = (c * b.vx - s * b.vy - b.w * ry, s * b.vx + c * b.vy + b.w * rx);
                 for w in q.walls.chunks_exact(4) { if let Some((fx, fy)) = push(px, py, vx, vy, w, 3000.0, 6.0) { f[i][0] += fx; f[i][1] += fy; f[i][2] += rx * fy - ry * fx; q.bot[i].bump = 1.0; } }
-                if q.count == 2 {
-                    let j = 1 - i; let (o, r) = (q.bot[j], q.spec[j]); let (os, oc) = o.a.sin_cos(); let (dx, dy) = (px - o.x, py - o.y);
+                for j in 0..q.count {
+                    if j == i { continue; } let (o, r) = (q.bot[j], q.spec[j]); let (os, oc) = o.a.sin_cos(); let (dx, dy) = (px - o.x, py - o.y);
                     let (ovx, ovy) = (oc * o.vx - os * o.vy - o.w * dy, os * o.vx + oc * o.vy + o.w * dx); let (rvx, rvy) = (vx - ovx, vy - ovy);
                     if let Some((fx, fy)) = push(oc * dx + os * dy, -os * dx + oc * dy, oc * rvx + os * rvy, -os * rvx + oc * rvy, &[-r.rear, -r.half_w, r.front, r.half_w], 6000.0, 16.0) {
                         let (gx, gy) = (oc * fx - os * fy, os * fx + oc * fy);
@@ -82,6 +103,7 @@ fn push(px: f64, py: f64, vx: f64, vy: f64, b: &[f64], k: f64, damp: f64) -> Opt
                 }
             }
         }
+        if q.ball.on > 0.5 { roll(q, &mut f); }
         for i in 0..q.count {
             let p = q.spec[i]; let b = &mut q.bot[i]; let (s, c) = b.a.sin_cos(); let load = p.mass * G * p.load / 2.0;
             let mut fx = c * f[i][0] + s * f[i][1]; let mut fy = -s * f[i][0] + c * f[i][1]; let mut m = f[i][2]; let mut worst = 0.0f64;
@@ -102,3 +124,5 @@ fn push(px: f64, py: f64, vx: f64, vy: f64, b: &[f64], k: f64, damp: f64) -> Opt
         }
     }
 }
+/// Takes all the memory the page will ever need in one go. Growing later would cut off the arrays shared with the page.
+#[no_mangle] pub extern "C" fn reserve(bytes: usize) { let v: Vec<u8> = Vec::with_capacity(bytes); core::hint::black_box(v.as_ptr()); }

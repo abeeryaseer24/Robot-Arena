@@ -1,0 +1,6 @@
+import { expect, it } from 'vitest';
+import { brain, FIELD, Match, RC_BUILD, type Hand, type Level } from './soccer';
+const play = (a: Level, b: Level, n: 2 | 4, seed: number) => { const m = new Match(n, RC_BUILD, seed), h: Hand[] = [0, 1, 2, 3].map(() => ({ go: 0, turn: 0, kick: false })); let bad = 0; while (!m.over) { for (let i = 0; i < n; i++) brain(m, i, i % 2 ? b : a, h[i]); m.tick(h); const [x, y] = m.ball; if (!(x > -0.2 && x < FIELD.w + 0.2 && y > -0.03 && y < FIELD.h + 0.03)) bad++; } return { score: m.score, bad }; };
+it('keeps the ball on the pitch and somebody scores', () => { for (const n of [2, 4] as const) { const r = play('hard', 'hard', n, 1); console.log(n, 'hard v hard', r.score); expect(r.bad).toBe(0); expect(r.score[0] + r.score[1]).toBeGreaterThan(0); } }, 40000);
+it('makes hard harder than easy', () => { let d = 0; for (let s = 1; s < 4; s++) { const r = play('easy', 'hard', 2, s); d += r.score[1] - r.score[0]; console.log('easy v hard', r.score); } expect(d).toBeGreaterThan(2); }, 40000);
+it('stops a rolling ball', () => { const m = new Match(2, RC_BUILD), h = [0, 1].map(() => ({ go: 0, turn: 0, kick: false })); m.ball.set([0.5, 0.2, 0.6, 0]); for (let i = 0; i < 2000; i++) m.tick(h); expect(Math.hypot(m.ball[2], m.ball[3])).toBeLessThan(0.03); });

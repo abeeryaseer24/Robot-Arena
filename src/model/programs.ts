@@ -26,6 +26,47 @@ function loop(bot) {
   bot.plot('turn', turn);
 }
 ` },
+    { id: 'contest', name: 'Contest ready', code: `// Reads the floor itself, so it copes with white lines on black,
+// crossroads and gaps.
+
+function loop(bot) {
+  const m = bot.memory;
+  const speed = bot.tune('Speed', 0.36, 0, 1);
+  const kp = bot.tune('Kp', 0.5, 0, 2);
+  const kd = bot.tune('Kd', 0.03, 0, 0.2);
+
+  const n = bot.sensors.length;
+  const edges = (bot.sensors[0] + bot.sensors[n - 1]) / 2;
+  const middle = Math.max(...bot.sensors.slice(1, n - 1));
+  const lowest = Math.min(...bot.sensors);
+  // Dark at both ends with a light spot between them: colours are swapped.
+  if (edges > 0.75 && lowest < 0.5) m.swapped = true;
+  if (edges < 0.25 && middle > 0.5) m.swapped = false;
+
+  let sum = 0, at = 0;
+  bot.sensors.forEach((s, i) => {
+    const dark = m.swapped ? 1 - s : s;
+    if (dark > 0.2) { sum += dark; at += dark * i; }
+  });
+
+  let error = m.last || 0;
+  const all = sum > n - 1.2;                 // a crossroad, or the edge of a swap
+  if (all) error = 0;
+  else if (sum > 0.3) { error = (at / sum) / ((n - 1) / 2) - 1; m.seen = bot.time; }
+  else if (bot.time - (m.seen || 0) < 0.12 && Math.abs(error) < 0.5) error = 0; // a gap
+  else error = 1.3 * Math.sign(error);
+
+  const change = (error - (m.before || 0)) * 200;
+  m.before = error;
+  m.smooth = 0.8 * (m.smooth || 0) + 0.2 * change;
+  const turn = kp * error + kd * m.smooth;
+  bot.drive(speed + turn, speed - turn);
+
+  if (!all && sum > 0.3) m.last = error;
+  bot.plot('error', error);
+  bot.plot('swapped', m.swapped ? 1 : 0);
+}
+` },
     { id: 'bang', name: 'Simple left or right', code: `// The first program everyone writes. It works, and it wobbles.
 
 function loop(bot) {
