@@ -1,5 +1,7 @@
 # Robot Arena
 
+Open it: https://abeeryaseer24.github.io/Robot-Arena/
+
 Fifteen robot labs in the browser. Write the code for a line follower, breed walkers out of muscle and bone, land a rocket on a barge, run a warehouse, or write your name in the sky with nine hundred drones.
 
 | Page | What it does |
