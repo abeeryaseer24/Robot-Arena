@@ -1,0 +1,9 @@
+import { PerspectiveCamera } from 'three';
+import { expect, it } from 'vitest';
+import { chase, isGame, layoutOf, sticks, toward } from '../pad';
+import { brain, Match, RC_BUILD, type Hand } from './soccer';
+void brain; const pad = (axes: number[], o: Partial<Gamepad> = {}) => ({ id: 'Xbox 360 Controller (XInput STANDARD GAMEPAD)', index: 0, connected: true, mapping: 'standard', axes, buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })), ...o }) as unknown as Gamepad;
+it('reads an Xbox controller, a plain one and a radio', () => { expect(sticks(pad([-1, 0, 0, 0])).x).toBe(-1); expect(sticks(pad([0, -1, 0, 0])).y).toBe(1); expect(sticks(pad([0.1, 0.08, 0, 0]))).toMatchObject({ x: 0, y: 0 }); const x = pad([0, 0, -1, 1, 0, -1, 0, 0], { mapping: '' as GamepadMappingType, id: '045e-028e-Xbox 360 pad' }); expect(layoutOf(x).rx).toBe(3); expect(sticks(x)).toMatchObject({ rx: 1, lt: 0, rt: 0 }); expect(isGame(pad([0, 0, 0, 0], { mapping: '' as GamepadMappingType, id: 'Radiomaster TX16S Joystick' }))).toBe(false); });
+it.each([['left', -1, 0], ['right', 1, 0], ['up', 0, 1], ['down', 0, -1]] as const)('the robot goes %s on the screen when the stick does, whichever way it faces', (_, x, y) => {
+  const cam = new PerspectiveCamera(); cam.position.set(0, 17, 19); cam.lookAt(0, 0, 0.8); cam.updateMatrixWorld();
+  for (const face of [0, 1.6, 3.1, -1.6]) { const m = new Match(2, RC_BUILD, 1), h: Hand[] = [0, 1, 2, 3].map(() => ({ go: 0, turn: 0, kick: false })), b = m.bots[0]; m.wait = 0; m.bots[1].set([2.2, 0.2, 0]); m.ball.set([2.2, 1.4, 0, 0]); b[0] = 1.2; b[1] = 0.8; b[2] = face; for (let i = 0; i < 180; i++) { const d = toward(cam, x, y), c = chase(d.angle, d.hard, b[2], b[5]); h[0].go = c.go; h[0].turn = c.turn; m.tick(h); } const dx = b[0] - 1.2, dy = b[1] - 0.8, along = dx * x + dy * y; expect(along).toBeGreaterThan(0.12); expect(Math.abs(dx * y - dy * x)).toBeLessThan(along * 0.8); } });

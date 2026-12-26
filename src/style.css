@@ -20,3 +20,4 @@
 .thumbs { display: none; } .thumb { position: absolute; bottom: 14px; width: 116px; height: 116px; border: 2px solid rgba(255, 255, 255, .9); background: rgba(0, 0, 0, .18); touch-action: none; display: grid; place-items: center; } .thumb.l { left: 14px; } .thumb.r { right: 14px; } .thumb i { width: 40px; height: 40px; background: rgba(255, 255, 255, .85); } @media (pointer: coarse) { .thumbs { display: block; } }
 .api.keys th { font: inherit; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; } .two .plot div { display: none; }
+.pads { display: grid; gap: 8px; } .pads h3, .pads p { margin: 0; } .sticks { display: flex; gap: 14px; } .sticks[hidden] { display: none; } .sticks > div { width: 58px; height: 58px; border: 1px solid #8f8f8f; display: grid; place-items: center; } .sticks i { width: 18px; height: 18px; background: var(--fill); }
